@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <title>Mystical Hand — 3D Mocap Studio</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <script type="module" crossorigin src="./assets/index-DmtSoA7o.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-Byz8jQPD.css">
+  </head>
+  <body>
+    <div id="app">
+      <!-- 3D Viewport -->
+      <main id="viewport-wrap">
+        <canvas id="three-canvas"></canvas>
+
+        <!-- Top floating status bar -->
+        <header id="topbar">
+          <div class="brand">
+            <span class="brand-dot"></span>
+            <div>
+              <h1>Mystical Hand</h1>
+              <p id="model-subtitle">Loading rigged GLB…</p>
+            </div>
+          </div>
+
+          <div class="top-pills">
+            <span id="status-badge" class="pill pill-idle">Ready</span>
+            <span id="handedness-badge" class="pill pill-muted">Hand: —</span>
+            <span id="fps-badge" class="pill pill-muted">0 FPS</span>
+          </div>
+        </header>
+
+        <!-- Picture-in-Picture Video + 2D Landmark Overlay -->
+        <section id="pip-card" class="glass hidden">
+          <div class="pip-header">
+            <span id="pip-title">Video Input</span>
+            <div class="pip-actions">
+              <label class="mini-check" title="Draw MediaPipe 2D landmarks">
+                <input type="checkbox" id="toggle-2d-overlay" checked />
+                <span>2D Rig</span>
+              </label>
+              <button id="btn-pip-minimize" class="icon-btn" title="Minimize">−</button>
+            </div>
+          </div>
+          <div id="pip-stage">
+            <video id="mocap-video" playsinline webkit-playsinline muted preload="auto" crossorigin="anonymous"></video>
+            <canvas id="overlay-canvas"></canvas>
+            <div id="pip-no-hand" class="pip-hint hidden">No hand detected</div>
+          </div>
+        </section>
+
+        <!-- Ornate Circular Medallion Quick-Action Dock -->
+        <nav id="medallion-dock" aria-label="Quick actions">
+          <label id="medallion-upload" class="medallion-btn" for="video-file-input" title="Upload Hand Video">
+            <img class="medallion-base" src="./ui/btn_circle.png" alt="" aria-hidden="true" />
+            <img class="medallion-aura" src="./ui/ring_animated.gif" alt="" aria-hidden="true" />
+            <span class="medallion-content">
+              <span class="medallion-icon">⬆</span>
+              <span class="medallion-label">Video</span>
+            </span>
+          </label>
+
+          <button id="medallion-demo" class="medallion-btn active" type="button" title="Toggle Spell Demo">
+            <img class="medallion-base" src="./ui/btn_circle.png" alt="" aria-hidden="true" />
+            <img class="medallion-aura" src="./ui/ring_animated.gif" alt="" aria-hidden="true" />
+            <span class="medallion-content">
+              <span class="medallion-icon">✦</span>
+              <span class="medallion-label">Spell</span>
+            </span>
+          </button>
+
+          <button id="medallion-rig" class="medallion-btn" type="button" title="Toggle 3D Skeleton">
+            <img class="medallion-base" src="./ui/btn_circle.png" alt="" aria-hidden="true" />
+            <img class="medallion-aura" src="./ui/ring_animated.gif" alt="" aria-hidden="true" />
+            <span class="medallion-content">
+              <span class="medallion-icon">◈</span>
+              <span class="medallion-label">Rig</span>
+            </span>
+          </button>
+
+          <button id="medallion-reset" class="medallion-btn" type="button" title="Reset Rest Pose">
+            <img class="medallion-base" src="./ui/btn_circle.png" alt="" aria-hidden="true" />
+            <img class="medallion-aura" src="./ui/ring_animated.gif" alt="" aria-hidden="true" />
+            <span class="medallion-content">
+              <span class="medallion-icon">↺</span>
+              <span class="medallion-label">Reset</span>
+            </span>
+          </button>
+        </nav>
+
+        <!-- Bottom Video Transport Bar (visible when video loaded) -->
+        <section id="transport-bar" class="glass hidden">
+          <button id="btn-play-pause" class="medallion-btn medallion-sm" type="button" title="Play / Pause">
+            <img class="medallion-base" src="./ui/btn_circle.png" alt="" aria-hidden="true" />
+            <img class="medallion-aura" src="./ui/ring_animated.gif" alt="" aria-hidden="true" />
+            <span class="medallion-content">
+              <span id="play-pause-icon" class="medallion-icon">▶</span>
+            </span>
+          </button>
+
+          <button id="btn-step-back" class="transport-btn" title="Step back 1 frame">⏮</button>
+          <button id="btn-step-fwd" class="transport-btn" title="Step forward 1 frame">⏭</button>
+
+          <div class="timeline-wrap">
+            <input type="range" id="video-scrubber" min="0" max="100" step="0.01" value="0" />
+            <div class="time-row">
+              <span id="time-current">00:00.0</span>
+              <span id="video-filename">No video</span>
+              <span id="time-duration">00:00.0</span>
+            </div>
+          </div>
+
+          <select id="playback-speed" class="speed-select" title="Playback speed">
+            <option value="0.25">0.25×</option>
+            <option value="0.5">0.5×</option>
+            <option value="1" selected>1.0×</option>
+            <option value="1.5">1.5×</option>
+          </select>
+
+          <label class="mini-check" title="Loop playback">
+            <input type="checkbox" id="toggle-loop" checked />
+            <span>Loop</span>
+          </label>
+        </section>
+
+        <!-- Drop overlay when dragging a video file anywhere -->
+        <div id="drop-overlay" class="hidden">
+          <div class="drop-box">
+            <div class="drop-icon">✦</div>
+            <h2>Drop Hand Video to Mocap</h2>
+            <p>MP4, WebM, or MOV — tracked locally with MediaPipe 3D Hands</p>
+          </div>
+        </div>
+      </main>
+
+      <!-- Right Sidebar Controls -->
+      <aside id="sidebar" class="glass">
+        <!-- Source Input -->
+        <section class="panel-section">
+          <div class="section-title">1. Motion Capture Input</div>
+          <input type="file" id="video-file-input" class="sr-only-input" accept="video/*,.mov,.mp4,.m4v" />
+
+          <label id="upload-zone" class="fantasy-rect-btn hero-upload" for="video-file-input" tabindex="0">
+            <span class="rect-btn-inner">
+              <span class="rect-btn-icon">⬆</span>
+              <span class="rect-btn-copy">
+                <strong>Upload Hand Video</strong>
+                <small>Photos or Files · MP4 / MOV</small>
+              </span>
+            </span>
+          </label>
+
+          <div class="btn-row">
+            <button id="btn-webcam" class="fantasy-rect-btn" type="button">
+              <span class="rect-btn-inner">Live Webcam</span>
+            </button>
+            <button id="btn-demo" class="fantasy-rect-btn active" type="button">
+              <span class="rect-btn-inner">✦ Spell Demo</span>
+            </button>
+          </div>
+
+          <button id="btn-reset-pose" class="fantasy-rect-btn full" type="button">
+            <span class="rect-btn-inner">↺ Reset Rest Pose</span>
+          </button>
+        </section>
+
+        <!-- Mocap Retargeting Tuning -->
+        <section class="panel-section">
+          <div class="section-title">2. Mocap Retargeting</div>
+
+          <div class="control-row">
+            <label for="slider-smoothing">Smoothing</label>
+            <span id="val-smoothing" class="val">0.45</span>
+          </div>
+          <input type="range" id="slider-smoothing" min="0.05" max="0.92" step="0.01" value="0.45" />
+
+          <div class="control-row">
+            <label for="slider-curl-gain">Finger Curl Gain</label>
+            <span id="val-curl-gain" class="val">1.05×</span>
+          </div>
+          <input type="range" id="slider-curl-gain" min="0.5" max="1.6" step="0.05" value="1.05" />
+
+          <div class="control-row">
+            <label for="select-mirror">Handedness Mapping</label>
+          </div>
+          <select id="select-mirror" class="full-select">
+            <option value="auto" selected>Auto (Mirror Left → Right Model)</option>
+            <option value="none">Direct (No Mirror)</option>
+            <option value="force">Force Mirror X</option>
+          </select>
+
+          <div class="toggle-grid">
+            <label class="toggle-item">
+              <input type="checkbox" id="toggle-track-pos" checked />
+              <span>Track Wrist Position</span>
+            </label>
+            <label class="toggle-item">
+              <input type="checkbox" id="toggle-track-rot" checked />
+              <span>Track Wrist Rotation</span>
+            </label>
+            <label class="toggle-item">
+              <input type="checkbox" id="toggle-skeleton" />
+              <span>Show 3D Skeleton</span>
+            </label>
+            <label class="toggle-item">
+              <input type="checkbox" id="toggle-landmarks-3d" />
+              <span>Show 3D Landmarks</span>
+            </label>
+          </div>
+        </section>
+
+        <!-- Manual Finger Test Sliders (collapsible) -->
+        <section class="panel-section">
+          <details id="manual-test-details">
+            <summary class="section-title clickable">3. Manual Rig Test Sliders</summary>
+            <div class="manual-sliders">
+              <div class="control-row"><label>Thumb Curl</label><span id="val-m-thumb" class="val">0°</span></div>
+              <input type="range" class="manual-finger" data-finger="thumb" min="-20" max="80" value="0" />
+
+              <div class="control-row"><label>Index Curl</label><span id="val-m-index" class="val">0°</span></div>
+              <input type="range" class="manual-finger" data-finger="index" min="-15" max="95" value="0" />
+
+              <div class="control-row"><label>Middle Curl</label><span id="val-m-middle" class="val">0°</span></div>
+              <input type="range" class="manual-finger" data-finger="middle" min="-15" max="95" value="0" />
+
+              <div class="control-row"><label>Ring Curl</label><span id="val-m-ring" class="val">0°</span></div>
+              <input type="range" class="manual-finger" data-finger="ring" min="-15" max="95" value="0" />
+
+              <div class="control-row"><label>Pinky Curl</label><span id="val-m-pinky" class="val">0°</span></div>
+              <input type="range" class="manual-finger" data-finger="pinky" min="-15" max="95" value="0" />
+            </div>
+          </details>
+        </section>
+
+        <!-- Rig Inspection Summary -->
+        <section class="panel-section">
+          <details open>
+            <summary class="section-title clickable">4. Model &amp; Rig Inspection</summary>
+            <div id="rig-summary" class="rig-summary">
+              <div class="stat-grid">
+                <div class="stat"><span class="k">Hand</span><span class="v">Right</span></div>
+                <div class="stat"><span class="k">Bones</span><span class="v" id="stat-bones">—</span></div>
+                <div class="stat"><span class="k">Vertices</span><span class="v" id="stat-verts">—</span></div>
+                <div class="stat"><span class="k">Faces</span><span class="v" id="stat-faces">—</span></div>
+              </div>
+              <div id="bone-list" class="bone-list"></div>
+            </div>
+          </details>
+        </section>
+
+        <!-- Recording / Export -->
+        <section class="panel-section">
+          <div class="section-title">5. Capture Export</div>
+          <div class="btn-row">
+            <button id="btn-record" class="fantasy-rect-btn" type="button">
+              <span class="rect-btn-inner">⏺ Record</span>
+            </button>
+            <button id="btn-export-json" class="fantasy-rect-btn" type="button" disabled>
+              <span class="rect-btn-inner">⬇ Export</span>
+            </button>
+          </div>
+          <p id="record-info" class="hint-text">Record retargeted bone tracks to JSON.</p>
+        </section>
+      </aside>
+    </div>
+
+  </body>
+</html>
