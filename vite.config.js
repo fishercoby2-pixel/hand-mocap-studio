@@ -5,6 +5,7 @@ export default defineConfig({
   server: {
     port: 5173,
     open: false,
+    allowedHosts: true,
   },
   optimizeDeps: {
     exclude: ['@mediapipe/tasks-vision'],
