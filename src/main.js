@@ -15,6 +15,9 @@ const statusBadge = document.getElementById('status-badge');
 const handednessBadge = document.getElementById('handedness-badge');
 const fpsBadge = document.getElementById('fps-badge');
 
+const perspButtons = document.querySelectorAll('.persp-btn');
+const quadOverlay = document.getElementById('quad-overlay');
+
 const pipCard = document.getElementById('pip-card');
 const pipTitle = document.getElementById('pip-title');
 const mocapVideo = document.getElementById('mocap-video');
@@ -40,6 +43,9 @@ const medallionDemo = document.getElementById('medallion-demo');
 const medallionRig = document.getElementById('medallion-rig');
 const medallionReset = document.getElementById('medallion-reset');
 
+const btnModelClean = document.getElementById('btn-model-clean');
+const btnModelMystical = document.getElementById('btn-model-mystical');
+
 const dropOverlay = document.getElementById('drop-overlay');
 const uploadZone = document.getElementById('upload-zone');
 const videoFileInput = document.getElementById('video-file-input');
@@ -47,6 +53,7 @@ const btnWebcam = document.getElementById('btn-webcam');
 const btnDemo = document.getElementById('btn-demo');
 const btnResetPose = document.getElementById('btn-reset-pose');
 
+const selectVideoPersp = document.getElementById('select-video-persp');
 const sliderSmoothing = document.getElementById('slider-smoothing');
 const valSmoothing = document.getElementById('val-smoothing');
 const sliderCurlGain = document.getElementById('slider-curl-gain');
@@ -78,12 +85,13 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.12;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.autoClear = false;
 
 const scene = new THREE.Scene();
-scene.fog = new THREE.FogExp2(0x070c14, 0.14);
+scene.fog = new THREE.FogExp2(0x070a12, 0.12);
 
 const camera = new THREE.PerspectiveCamera(38, 1, 0.05, 50);
-camera.position.set(0.32, 0.62, 1.85);
+camera.position.set(0.55, 0.72, 1.72);
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
@@ -93,36 +101,36 @@ controls.minDistance = 0.55;
 controls.maxDistance = 5.5;
 controls.update();
 
-// Atmospheric studio lighting to highlight the mystical cyan skin & glowing orange runes
-const hemiLight = new THREE.HemisphereLight(0xaee6fa, 0x2a2038, 1.35);
+// Studio lighting designed to flatter BOTH the porcelain/gold Clean Hand & runed Mystical Hand
+const hemiLight = new THREE.HemisphereLight(0xc2e2ff, 0x261d34, 1.3);
 scene.add(hemiLight);
 
-const keyLight = new THREE.DirectionalLight(0xf4fbff, 2.6);
+const keyLight = new THREE.DirectionalLight(0xfffaf0, 2.5);
 keyLight.position.set(1.8, 2.8, 3.0);
 keyLight.castShadow = true;
 keyLight.shadow.mapSize.set(1024, 1024);
 keyLight.shadow.bias = -0.0005;
 scene.add(keyLight);
 
-const frontFillLight = new THREE.DirectionalLight(0xcceeff, 1.15);
-frontFillLight.position.set(-1.5, 0.8, 2.5);
+const frontFillLight = new THREE.DirectionalLight(0xc8e4ff, 1.15);
+frontFillLight.position.set(-1.6, 0.9, 2.4);
 scene.add(frontFillLight);
 
-const emberRimLight = new THREE.PointLight(0xff7e30, 3.5, 6);
+const emberRimLight = new THREE.PointLight(0xff8e3c, 3.2, 6);
 emberRimLight.position.set(-1.3, 0.9, -1.2);
 scene.add(emberRimLight);
 
-const cyanFillLight = new THREE.PointLight(0x3ad5e8, 2.4, 6);
-cyanFillLight.position.set(1.5, 0.4, -0.9);
-scene.add(cyanFillLight);
+const goldBackLight = new THREE.PointLight(0xe5bf6d, 2.6, 6);
+goldBackLight.position.set(1.5, 0.5, -1.1);
+scene.add(goldBackLight);
 
-// Subtle pedestal + studio grid
+// Pedestal + gold arcane ring + subtle grid
 const pedestal = new THREE.Mesh(
   new THREE.CylinderGeometry(0.62, 0.72, 0.06, 48),
   new THREE.MeshStandardMaterial({
-    color: 0x0f1824,
+    color: 0x0f1522,
     roughness: 0.45,
-    metalness: 0.35,
+    metalness: 0.38,
   })
 );
 pedestal.position.y = -0.035;
@@ -146,11 +154,88 @@ const gridHelper = new THREE.GridHelper(6, 24, 0x4b3d24, 0x171d2c);
 gridHelper.position.y = -0.066;
 scene.add(gridHelper);
 
-// --- App State ---
+// --- Multi-Perspective Camera Presets & Quad Split Cameras ---
+const PERSPECTIVES = {
+  hero:  { pos: new THREE.Vector3(0.55, 0.72, 1.72), target: new THREE.Vector3(0, 0.52, 0) },
+  palm:  { pos: new THREE.Vector3(0.0,  0.54, 1.82), target: new THREE.Vector3(0, 0.52, 0) },
+  back:  { pos: new THREE.Vector3(0.0,  0.56, -1.82), target: new THREE.Vector3(0, 0.52, 0) },
+  thumb: { pos: new THREE.Vector3(1.82, 0.54, 0.06), target: new THREE.Vector3(0, 0.52, 0) },
+  pinky: { pos: new THREE.Vector3(-1.82, 0.54, 0.06), target: new THREE.Vector3(0, 0.52, 0) },
+  top:   { pos: new THREE.Vector3(0.0,  2.25, 0.25), target: new THREE.Vector3(0, 0.50, 0) },
+  pov:   { pos: new THREE.Vector3(-0.22, 0.72, -1.25), target: new THREE.Vector3(0.04, 0.56, 0.1) },
+};
+
+let activeView = 'hero';
+let camTransition = null;
+
+// Dedicated cameras for the 2x2 Quad Multi-Perspective mode
+const quadDefs = [
+  { key: 'palm',  col: 0, row: 1 }, // top-left
+  { key: 'thumb', col: 1, row: 1 }, // top-right
+  { key: 'back',  col: 0, row: 0 }, // bottom-left
+  { key: 'hero',  col: 1, row: 0 }, // bottom-right
+];
+const quadCameras = quadDefs.map((d) => {
+  const c = new THREE.PerspectiveCamera(36, 1, 0.05, 50);
+  c.position.copy(PERSPECTIVES[d.key].pos);
+  c.lookAt(PERSPECTIVES[d.key].target);
+  return { ...d, cam: c };
+});
+
+function selectPerspective(viewKey) {
+  activeView = viewKey;
+  perspButtons.forEach((b) => b.classList.toggle('active', b.dataset.view === viewKey));
+
+  if (viewKey === 'quad') {
+    quadOverlay.classList.remove('hidden');
+    controls.enabled = false;
+    camTransition = null;
+    return;
+  }
+
+  quadOverlay.classList.add('hidden');
+  controls.enabled = true;
+  const preset = PERSPECTIVES[viewKey];
+  if (!preset) return;
+
+  camTransition = {
+    startPos: camera.position.clone(),
+    endPos: preset.pos.clone(),
+    startTarget: controls.target.clone(),
+    endTarget: preset.target.clone(),
+    t: 0,
+  };
+}
+
+// Cancel animated camera transition if user manually grabs OrbitControls
+controls.addEventListener('start', () => {
+  camTransition = null;
+});
+
+perspButtons.forEach((btn) => {
+  btn.addEventListener('click', () => selectPerspective(btn.dataset.view));
+});
+
+// --- Model Catalog & Caching (Instant Switch Between Clean Hand & Mystical Hand) ---
+const MODEL_CONFIGS = {
+  clean: {
+    label: 'Clean Articulated Hand',
+    url: `${BASE}models/clean_hand.glb`,
+  },
+  mystical: {
+    label: 'Mystical Runed Hand',
+    url: `${BASE}models/mystical_hand.glb`,
+  },
+};
+
+const loadedModels = {};
+let activeModelKey = 'clean';
 let handRoot = null;
 let retargeter = null;
 let skeletonHelper = null;
+
 const tracker = new HandMocapTracker();
+const loader = new GLTFLoader();
 
 /** @type {'rest' | 'demo' | 'manual' | 'video' | 'webcam'} */
 let mode = 'demo';
@@ -180,78 +265,144 @@ function formatTime(sec) {
   return `${String(m).padStart(2, '0')}:${s < 10 ? '0' : ''}${s.toFixed(1)}`;
 }
 
-// --- Load the Inspected & Exported Rigged Mystical Hand GLB ---
-const loader = new GLTFLoader();
-setStatus('Loading 3D Hand…', 'warn');
+function applySettingsToRetargeter(rt) {
+  if (!rt) return;
+  rt.smoothing = Number(sliderSmoothing.value);
+  rt.curlGain = Number(sliderCurlGain.value);
+  rt.mirrorMode = selectMirror.value;
+  rt.videoPerspective = selectVideoPersp.value;
+  rt.trackPosition = toggleTrackPos.checked;
+  rt.trackRotation = toggleTrackRot.checked;
+  rt.setShowLandmarks3D(toggleLandmarks3d.checked);
+}
 
-loader.load(
-  `${BASE}models/mystical_hand.glb`,
-  (gltf) => {
-    handRoot = new THREE.Group();
-    handRoot.name = 'MysticalHandRoot';
-    handRoot.add(gltf.scene);
-    scene.add(handRoot);
+function activateLoadedModel(key) {
+  const entry = loadedModels[key];
+  if (!entry) return;
 
-    let skinnedMesh = null;
-    let totalVerts = 0;
-    let totalFaces = 0;
-
-    gltf.scene.traverse((obj) => {
-      if (obj.isMesh) {
-        obj.castShadow = true;
-        obj.receiveShadow = true;
-        if (obj.material) {
-          obj.material.roughness = Math.min(obj.material.roughness ?? 0.65, 0.72);
-          obj.material.envMapIntensity = 1.1;
-        }
-        const geom = obj.geometry;
-        if (geom) {
-          totalVerts += geom.attributes.position ? geom.attributes.position.count : 0;
-          totalFaces += geom.index ? geom.index.count / 3 : (geom.attributes.position?.count || 0) / 3;
-        }
-      }
-      if (obj.isSkinnedMesh) {
-        skinnedMesh = obj;
-      }
-    });
-
-    if (skinnedMesh && skinnedMesh.skeleton) {
-      const skel = skinnedMesh.skeleton;
-      retargeter = new HandRetargeter(handRoot, skel);
-      scene.add(retargeter.getLandmarkDebugGroup());
-
-      skeletonHelper = new THREE.SkeletonHelper(handRoot);
-      skeletonHelper.visible = toggleSkeleton.checked;
-      scene.add(skeletonHelper);
-
-      // Populate inspection UI
-      statBones.textContent = String(skel.bones.length);
-      statVerts.textContent = totalVerts.toLocaleString();
-      statFaces.textContent = Math.round(totalFaces).toLocaleString();
-      modelSubtitle.textContent = `Right Hand · ${skel.bones.length} Bones · ${totalVerts.toLocaleString()} Verts`;
-
-      boneListEl.innerHTML = '';
-      for (const b of skel.bones) {
-        const chip = document.createElement('span');
-        chip.className = 'bone-chip';
-        chip.textContent = b.name;
-        boneListEl.appendChild(chip);
-      }
-
-      btnDemo.classList.add('active');
-      setStatus('Demo Active — Upload a Video', 'active');
-    } else {
-      modelSubtitle.textContent = 'Loaded mesh (no skeleton found)';
-      setStatus('No Rig Found', 'warn');
-    }
-  },
-  undefined,
-  (err) => {
-    console.error('Failed to load GLB:', err);
-    modelSubtitle.textContent = 'Failed to load mystical_hand.glb';
-    setStatus('Model Load Error', 'warn');
+  // Hide all other loaded models cleanly
+  for (const [k, item] of Object.entries(loadedModels)) {
+    const isCurrent = k === key;
+    item.root.visible = isCurrent;
+    item.skeletonHelper.visible = isCurrent && toggleSkeleton.checked;
+    item.retargeter.setShowLandmarks3D(isCurrent && toggleLandmarks3d.checked);
   }
-);
+
+  activeModelKey = key;
+  handRoot = entry.root;
+  retargeter = entry.retargeter;
+  skeletonHelper = entry.skeletonHelper;
+
+  applySettingsToRetargeter(retargeter);
+
+  // Update Model Switcher buttons & inspection stats
+  btnModelClean.classList.toggle('active', key === 'clean');
+  btnModelMystical.classList.toggle('active', key === 'mystical');
+
+  statBones.textContent = String(entry.boneCount);
+  statVerts.textContent = entry.verts.toLocaleString();
+  statFaces.textContent = Math.round(entry.faces).toLocaleString();
+  modelSubtitle.textContent = `${MODEL_CONFIGS[key].label} · ${entry.boneCount} Bones`;
+
+  boneListEl.innerHTML = '';
+  for (const b of entry.skeleton.bones) {
+    const chip = document.createElement('span');
+    chip.className = 'bone-chip';
+    chip.textContent = b.name;
+    boneListEl.appendChild(chip);
+  }
+
+  if (mode === 'manual') {
+    retargeter.applyManualCurls(manualCurls);
+  } else if (mode === 'rest') {
+    retargeter.resetRestPose();
+  } else if (mode === 'video') {
+    forceDetectOnce = true;
+  }
+}
+
+function loadModel(key) {
+  if (loadedModels[key]) {
+    activateLoadedModel(key);
+    return;
+  }
+
+  const cfg = MODEL_CONFIGS[key];
+  setStatus(`Loading ${cfg.label}…`, 'warn');
+
+  loader.load(
+    cfg.url,
+    (gltf) => {
+      const root = new THREE.Group();
+      root.name = `HandRoot_${key}`;
+      root.add(gltf.scene);
+      scene.add(root);
+
+      let skinnedMesh = null;
+      let totalVerts = 0;
+      let totalFaces = 0;
+
+      gltf.scene.traverse((obj) => {
+        if (obj.isMesh) {
+          obj.castShadow = true;
+          obj.receiveShadow = true;
+          if (obj.material && key === 'mystical') {
+            obj.material.roughness = Math.min(obj.material.roughness ?? 0.65, 0.72);
+          }
+          const geom = obj.geometry;
+          if (geom) {
+            totalVerts += geom.attributes.position ? geom.attributes.position.count : 0;
+            totalFaces += geom.index
+              ? geom.index.count / 3
+              : (geom.attributes.position?.count || 0) / 3;
+          }
+        }
+        if (obj.isSkinnedMesh) {
+          skinnedMesh = obj;
+        }
+      });
+
+      if (skinnedMesh && skinnedMesh.skeleton) {
+        const skel = skinnedMesh.skeleton;
+        const rt = new HandRetargeter(root, skel, key);
+        scene.add(rt.getLandmarkDebugGroup());
+
+        const sh = new THREE.SkeletonHelper(root);
+        sh.visible = false;
+        scene.add(sh);
+
+        loadedModels[key] = {
+          root,
+          skeleton: skel,
+          retargeter: rt,
+          skeletonHelper: sh,
+          boneCount: skel.bones.length,
+          verts: totalVerts,
+          faces: totalFaces,
+        };
+
+        activateLoadedModel(key);
+        syncActiveIndicators();
+        if (mode === 'demo') {
+          setStatus('Demo Active — Upload a Video', 'active');
+        } else if (mode === 'video') {
+          setStatus('Mocap Tracking Video', 'active');
+        }
+      }
+    },
+    undefined,
+    (err) => {
+      console.error(`Failed to load ${cfg.url}:`, err);
+      setStatus('Model Load Error', 'warn');
+    }
+  );
+}
+
+// Load default Clean Articulated Hand on startup!
+loadModel('clean');
+
+btnModelClean.addEventListener('click', () => loadModel('clean'));
+btnModelMystical.addEventListener('click', () => loadModel('mystical'));
 
 function syncActiveIndicators() {
   btnDemo.classList.toggle('active', mode === 'demo');
@@ -315,7 +466,6 @@ async function loadUploadedVideo(file) {
   transportBar.classList.remove('hidden');
   videoFilename.textContent = file.name || 'Uploaded Video';
 
-  // Attach video immediately so iOS Safari decodes metadata right away
   mocapVideo.srcObject = null;
   mocapVideo.src = currentVideoUrl;
   mocapVideo.loop = toggleLoop.checked;
@@ -370,6 +520,7 @@ async function toggleWebcamMode() {
     stopWebcam();
     stopVideoMode();
     mode = 'rest';
+    syncActiveIndicators();
     retargeter?.resetRestPose();
     setStatus('Webcam Stopped', 'idle');
     return;
@@ -423,16 +574,13 @@ videoFileInput.addEventListener('change', (e) => {
   videoFileInput.value = '';
 });
 
-// Drag & Drop video anywhere onto the window
 let dragDepth = 0;
 window.addEventListener('dragenter', (e) => {
   e.preventDefault();
   dragDepth++;
   dropOverlay.classList.remove('hidden');
 });
-window.addEventListener('dragover', (e) => {
-  e.preventDefault();
-});
+window.addEventListener('dragover', (e) => e.preventDefault());
 window.addEventListener('dragleave', () => {
   dragDepth = Math.max(0, dragDepth - 1);
   if (dragDepth === 0) dropOverlay.classList.add('hidden');
@@ -480,7 +628,6 @@ medallionRig.addEventListener('click', () => {
   syncActiveIndicators();
 });
 
-// Transport bar controls
 btnPlayPause.addEventListener('click', () => {
   if (mode !== 'video') return;
   if (mocapVideo.paused) {
@@ -542,6 +689,9 @@ btnPipMinimize.addEventListener('click', () => {
 });
 
 // Retargeting controls
+selectVideoPersp.addEventListener('change', () => {
+  if (retargeter) retargeter.videoPerspective = selectVideoPersp.value;
+});
 sliderSmoothing.addEventListener('input', () => {
   const v = Number(sliderSmoothing.value);
   valSmoothing.textContent = v.toFixed(2);
@@ -569,7 +719,6 @@ toggleLandmarks3d.addEventListener('change', () => {
   if (retargeter) retargeter.setShowLandmarks3D(toggleLandmarks3d.checked);
 });
 
-// Manual rig test sliders
 manualSliders.forEach((slider) => {
   slider.addEventListener('input', () => {
     stopWebcam();
@@ -585,7 +734,6 @@ manualSliders.forEach((slider) => {
   });
 });
 
-// Capture recording & JSON export
 btnRecord.addEventListener('click', () => {
   if (!retargeter) return;
   if (!isRecording) {
@@ -602,7 +750,7 @@ btnRecord.addEventListener('click', () => {
     btnRecord.querySelector('.rect-btn-inner').textContent = '⏺ Record';
     btnExportJson.disabled = recordedFrames.length === 0;
     recordInfo.textContent = `Captured ${recordedFrames.length} keyframes (${(
-      (recordedFrames[recordedFrames.length - 1]?.t || 0)
+      recordedFrames[recordedFrames.length - 1]?.t || 0
     ).toFixed(2)}s).`;
   }
 });
@@ -610,7 +758,7 @@ btnRecord.addEventListener('click', () => {
 btnExportJson.addEventListener('click', () => {
   if (recordedFrames.length === 0) return;
   const payload = {
-    model: 'mystical_hand.glb',
+    model: `${activeModelKey}_hand.glb`,
     boneCount: retargeter?.skeleton.bones.length ?? 21,
     frameCount: recordedFrames.length,
     frames: recordedFrames,
@@ -619,7 +767,7 @@ btnExportJson.addEventListener('click', () => {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `mystical_hand_mocap_${Date.now()}.json`;
+  a.download = `${activeModelKey}_hand_mocap_${Date.now()}.json`;
   a.click();
   URL.revokeObjectURL(url);
 });
@@ -631,12 +779,16 @@ function resize() {
   if (w === 0 || h === 0) return;
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
+  for (const q of quadCameras) {
+    q.cam.aspect = (w * 0.5) / (h * 0.5);
+    q.cam.updateProjectionMatrix();
+  }
   renderer.setSize(w, h, false);
 }
 window.addEventListener('resize', resize);
 resize();
 
-// --- Main Animation & Mocap Loop ---
+// --- Main Animation & Multi-Perspective Render Loop ---
 const clock = new THREE.Clock();
 let frameCounter = 0;
 let lastFpsTime = performance.now();
@@ -644,10 +796,19 @@ let lastFpsTime = performance.now();
 function animate() {
   requestAnimationFrame(animate);
 
-  const elapsed = clock.getElapsedTime();
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const elapsed = clock.elapsedTime;
 
-  // Subtle ambient pulse on rim light
-  emberRimLight.intensity = 3.2 + Math.sin(elapsed * 2.3) * 0.5;
+  emberRimLight.intensity = 3.0 + Math.sin(elapsed * 2.3) * 0.45;
+
+  // Smooth camera transition between perspectives
+  if (camTransition) {
+    camTransition.t = Math.min(1, camTransition.t + dt * 4.2);
+    const ease = 1 - Math.pow(1 - camTransition.t, 3);
+    camera.position.lerpVectors(camTransition.startPos, camTransition.endPos, ease);
+    controls.target.lerpVectors(camTransition.startTarget, camTransition.endTarget, ease);
+    if (camTransition.t >= 1) camTransition = null;
+  }
 
   if (retargeter) {
     if (mode === 'demo') {
@@ -693,10 +854,34 @@ function animate() {
     }
   }
 
-  controls.update();
-  renderer.render(scene, camera);
+  // Render either Single Perspective OR 2x2 Quad Multi-Perspective Split View
+  const w = viewportWrap.clientWidth;
+  const h = viewportWrap.clientHeight;
+  if (activeView === 'quad' && w > 0 && h > 0) {
+    renderer.setScissorTest(true);
+    const hw = Math.floor(w / 2);
+    const hh = Math.floor(h / 2);
+    for (const q of quadCameras) {
+      const x = q.col * hw;
+      const y = q.row * hh;
+      const vw = q.col === 1 ? w - hw : hw;
+      const vh = q.row === 1 ? h - hh : hh;
+      q.cam.aspect = vw / vh;
+      q.cam.updateProjectionMatrix();
+      renderer.setViewport(x, y, vw, vh);
+      renderer.setScissor(x, y, vw, vh);
+      renderer.clear();
+      renderer.render(scene, q.cam);
+    }
+    renderer.setScissorTest(false);
+  } else {
+    controls.update();
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, w, h);
+    renderer.clear();
+    renderer.render(scene, camera);
+  }
 
-  // FPS readout
   frameCounter++;
   const now = performance.now();
   if (now - lastFpsTime >= 500) {

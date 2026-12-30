@@ -1,70 +1,6 @@
 import * as THREE from 'three';
 
-/**
- * Exact leaf-bone tail directions in glTF Y-up space, measured from the
- * inspected Tripo FBX armature in Blender (converted via (x, y, z)_B -> (x, z, -y)_glTF).
- */
-const LEAF_REST_WORLD_DIRS = {
-  Thumb_Tip: new THREE.Vector3(0.03296, 0.06181, 0.01236).normalize(),
-  Index_DIP: new THREE.Vector3(0.02885, 0.08654, 0.00412).normalize(),
-  Middle_DIP: new THREE.Vector3(0.01236, 0.09890, 0.01236).normalize(),
-  Ring_DIP: new THREE.Vector3(0.00824, 0.09066, 0.02885).normalize(),
-  Pinky_PIP: new THREE.Vector3(-0.03709, 0.10714, 0.04121).normalize(),
-};
-
-/**
- * Hierarchical finger chains mapping our 21-bone Mystical Hand rig
- * to MediaPipe 21-landmark segments [startLm, endLm].
- *
- * Metacarpal bones (Index_Meta, Middle_Meta, Ring_Meta, Pinky_Meta) are kept
- * anchored to preserve palm mesh integrity; phalanges + thumb CMC/MCP/IP/Tip
- * are driven directly from 3D landmark vectors.
- */
-const FINGER_CHAINS = [
-  {
-    name: 'thumb',
-    bones: [
-      { bone: 'Thumb_CMC', lmA: 1, lmB: 2, weight: 0.65, maxAngle: 1.1 },
-      { bone: 'Thumb_MCP', lmA: 2, lmB: 3, weight: 0.95, maxAngle: 1.25 },
-      { bone: 'Thumb_IP', lmA: 3, lmB: 4, weight: 0.95, maxAngle: 1.45 },
-      { bone: 'Thumb_Tip', lmA: 3, lmB: 4, weight: 0.45, maxAngle: 1.1 },
-    ],
-  },
-  {
-    name: 'index',
-    bones: [
-      { bone: 'Index_MCP', lmA: 5, lmB: 6, weight: 1.0, maxAngle: 1.7 },
-      { bone: 'Index_PIP', lmA: 6, lmB: 7, weight: 1.0, maxAngle: 1.9 },
-      { bone: 'Index_DIP', lmA: 7, lmB: 8, weight: 1.0, maxAngle: 1.6 },
-    ],
-  },
-  {
-    name: 'middle',
-    bones: [
-      { bone: 'Middle_MCP', lmA: 9, lmB: 10, weight: 1.0, maxAngle: 1.7 },
-      { bone: 'Middle_PIP', lmA: 10, lmB: 11, weight: 1.0, maxAngle: 1.9 },
-      { bone: 'Middle_DIP', lmA: 11, lmB: 12, weight: 1.0, maxAngle: 1.6 },
-    ],
-  },
-  {
-    name: 'ring',
-    bones: [
-      { bone: 'Ring_MCP', lmA: 13, lmB: 14, weight: 1.0, maxAngle: 1.7 },
-      { bone: 'Ring_PIP', lmA: 14, lmB: 15, weight: 1.0, maxAngle: 1.9 },
-      { bone: 'Ring_DIP', lmA: 15, lmB: 16, weight: 1.0, maxAngle: 1.6 },
-    ],
-  },
-  {
-    name: 'pinky',
-    // Tripo rig has 2 phalanx bones on pinky (Pinky_MCP -> Pinky_PIP)
-    bones: [
-      { bone: 'Pinky_MCP', lmA: 17, lmB: 18, weight: 1.0, maxAngle: 1.7 },
-      { bone: 'Pinky_PIP', lmA: 18, lmB: 20, weight: 1.0, maxAngle: 1.95 },
-    ],
-  },
-];
-
-// MediaPipe hand skeleton connections for 3D landmark debug visualization
+// MediaPipe hand skeleton connections for 2D/3D debug visualization
 export const MP_CONNECTIONS = [
   [0, 1], [1, 2], [2, 3], [3, 4],
   [0, 5], [5, 6], [6, 7], [7, 8],
@@ -74,35 +10,89 @@ export const MP_CONNECTIONS = [
   [0, 17],
 ];
 
-// Reusable math scratch objects (avoid GC allocations per frame)
+// Natural resting finger splay offsets (radians, +X = toward thumb)
+const REST_FINGER_SPLAY = {
+  index: 0.14,
+  middle: 0.0,
+  ring: -0.11,
+  pinky: -0.24,
+};
+
+// Reusable scratch objects (zero per-frame GC churn)
 const _vA = new THREE.Vector3();
 const _vB = new THREE.Vector3();
 const _vC = new THREE.Vector3();
-const _vTarget = new THREE.Vector3();
+const _vD = new THREE.Vector3();
+const _vProx = new THREE.Vector3();
+const _vMid = new THREE.Vector3();
+const _vDist = new THREE.Vector3();
 const _vCurr = new THREE.Vector3();
+const _vTarget = new THREE.Vector3();
+const _axis = new THREE.Vector3();
+const _flexAxis = new THREE.Vector3();
+const _splayAxis = new THREE.Vector3();
+const _thumbAxis = new THREE.Vector3();
 const _qParentWorld = new THREE.Quaternion();
 const _qParentInv = new THREE.Quaternion();
 const _qRestIfUnrotated = new THREE.Quaternion();
 const _qDeltaWorld = new THREE.Quaternion();
+const _qFlex = new THREE.Quaternion();
+const _qSplay = new THREE.Quaternion();
 const _qTargetWorld = new THREE.Quaternion();
 const _qLocalTarget = new THREE.Quaternion();
-const _qIdentity = new THREE.Quaternion();
-const _mObs = new THREE.Matrix4();
-const _mDelta = new THREE.Matrix4();
 const _qPalmDelta = new THREE.Quaternion();
-const _axis = new THREE.Vector3();
+const _qPerspOffset = new THREE.Quaternion();
+const _mObs = new THREE.Matrix4();
+const _mObsInv = new THREE.Matrix4();
+const _mDelta = new THREE.Matrix4();
+
+/**
+ * Signed hinge angle from 2D vector (ay, az) -> (by, bz) where +Y is straight up and +Z is palm-curl.
+ * Positive = curling forward toward palm (+Z).
+ */
+function signedCurlAngleYZ(a, b) {
+  const aLen = Math.hypot(a.y, a.z);
+  const bLen = Math.hypot(b.y, b.z);
+  if (aLen < 1e-5 || bLen < 1e-5) return 0;
+  const ay = a.y / aLen;
+  const az = a.z / aLen;
+  const by = b.y / bLen;
+  const bz = b.z / bLen;
+  const dot = THREE.MathUtils.clamp(ay * by + az * bz, -1, 1);
+  // Cross product in YZ plane: ay*bz - az*by > 0 means rotating from +Y toward +Z (palm curl!)
+  const cross = ay * bz - az * by;
+  return Math.atan2(cross, dot);
+}
+
+/**
+ * Unsigned 3D angle between two vectors, gently blended with YZ signed curl so even
+ * slightly angled fingers give clean pure flexion angles without sideways wobble.
+ */
+function hingeFlexAngle(parentSeg, childSeg, minRad, maxRad) {
+  const yzAng = signedCurlAngleYZ(parentSeg, childSeg);
+  // Also compute pure 3D bend magnitude so curl stays strong even when viewed obliquely
+  const pLen = parentSeg.length();
+  const cLen = childSeg.length();
+  if (pLen < 1e-5 || cLen < 1e-5) return 0;
+  const dot3 = THREE.MathUtils.clamp(parentSeg.dot(childSeg) / (pLen * cLen), -1, 1);
+  const ang3 = Math.acos(dot3);
+  const signed = yzAng >= -0.08 ? Math.max(yzAng, ang3 * 0.92) : yzAng;
+  return THREE.MathUtils.clamp(signed, minRad, maxRad);
+}
 
 export class HandRetargeter {
-  constructor(modelRoot, skeleton) {
+  constructor(modelRoot, skeleton, modelKind = 'clean') {
     this.modelRoot = modelRoot;
     this.skeleton = skeleton;
+    this.modelKind = modelKind; // 'clean' | 'mystical'
     this.bones = new Map();
     this.restData = new Map();
 
-    // Options tunable from UI
-    this.smoothing = 0.45; // 0 = no smoothing, 0.9 = heavy smoothing
+    // User-tunable options
+    this.smoothing = 0.45;
     this.curlGain = 1.05;
     this.mirrorMode = 'auto'; // 'auto' | 'none' | 'force'
+    this.videoPerspective = 'front'; // 'front' | 'side' | 'overhead' | 'pov'
     this.trackPosition = true;
     this.trackRotation = true;
 
@@ -110,8 +100,9 @@ export class HandRetargeter {
     this.baseRootQuaternion = modelRoot.quaternion.clone();
     this.targetRootPos = this.baseRootPosition.clone();
     this.targetRootQuat = this.baseRootQuaternion.clone();
+    this.hasPrevPalm = false;
+    this.prevPalmQuat = new THREE.Quaternion();
 
-    // Index bones
     for (const bone of skeleton.bones) {
       this.bones.set(bone.name, bone);
     }
@@ -129,32 +120,27 @@ export class HandRetargeter {
       return new THREE.Vector3().setFromMatrixPosition(b.matrixWorld);
     };
 
-    // Capture each bone's rest local quaternion, rest world quaternion, and local bone axis
     for (const [name, bone] of this.bones) {
       const restLocalQuat = bone.quaternion.clone();
       const restWorldQuat = new THREE.Quaternion();
       bone.getWorldQuaternion(restWorldQuat);
 
-      // Compute rest world direction from bone head -> primary child head (or known leaf dir)
       let restWorldDir;
       const boneChild = bone.children.find((c) => c.isBone);
       if (boneChild) {
         const head = new THREE.Vector3().setFromMatrixPosition(bone.matrixWorld);
         const tail = new THREE.Vector3().setFromMatrixPosition(boneChild.matrixWorld);
         restWorldDir = tail.sub(head);
-        if (restWorldDir.lengthSq() < 1e-8) {
-          restWorldDir.set(0, 1, 0);
-        } else {
-          restWorldDir.normalize();
-        }
-      } else if (LEAF_REST_WORLD_DIRS[name]) {
-        restWorldDir = LEAF_REST_WORLD_DIRS[name].clone();
+        if (restWorldDir.lengthSq() < 1e-8) restWorldDir.set(0, 1, 0);
+        else restWorldDir.normalize();
       } else {
         restWorldDir = new THREE.Vector3(0, 1, 0);
       }
 
-      // Express rest bone direction in the bone's own local space
-      const restLocalAxis = restWorldDir.clone().applyQuaternion(restWorldQuat.clone().invert()).normalize();
+      const restLocalAxis = restWorldDir
+        .clone()
+        .applyQuaternion(restWorldQuat.clone().invert())
+        .normalize();
 
       this.restData.set(name, {
         restLocalQuat,
@@ -164,23 +150,29 @@ export class HandRetargeter {
       });
     }
 
-    // Build orthonormal Rest Palm Basis from model's actual knuckles & palm root
-    // Right hand in glTF Y-up: fingers +Y, thumb +X, palm facing +Z
+    // Orthonormal Rest Palm Basis from model knuckles
+    // Right hand in glTF Y-up: +X thumb (radial), +Y fingers (distal), +Z out of palm (palmar)
     const pPalm = worldPos('Palm');
     const pIndex = worldPos('Index_MCP');
     const pMiddle = worldPos('Middle_MCP');
     const pPinky = worldPos('Pinky_MCP');
 
     const rUp = pMiddle.clone().sub(pPalm).normalize();
-    const rAcross = pIndex.clone().sub(pPinky).normalize(); // points toward thumb (+X)
-    const rNormal = new THREE.Vector3().crossVectors(rAcross, rUp).normalize(); // points out of palm (+Z)
-    const rSide = new THREE.Vector3().crossVectors(rUp, rNormal).normalize(); // exact orthonormal +X
+    const rAcross = pIndex.clone().sub(pPinky).normalize();
+    const rNormal = new THREE.Vector3().crossVectors(rAcross, rUp).normalize();
+    const rSide = new THREE.Vector3().crossVectors(rUp, rNormal).normalize();
 
     this.restPalmBasis = new THREE.Matrix4().makeBasis(rSide, rUp, rNormal);
     this.restPalmBasisInv = this.restPalmBasis.clone().transpose();
+    this.restPalmSide = rSide.clone();
+    this.restPalmUp = rUp.clone();
+    this.restPalmNormal = rNormal.clone();
 
-    // Store world rest palm center for offsetting 3D debug landmarks
-    this.restPalmCenter = pMiddle.clone().lerp(pPalm, 0.5);
+    // Capture rest thumb CMC direction in rest palm basis for clean opposition delta
+    const thumbCmc = this.restData.get('Thumb_CMC');
+    this.restThumbDirInPalm = thumbCmc
+      ? thumbCmc.restWorldDir.clone().applyMatrix4(this.restPalmBasisInv).normalize()
+      : new THREE.Vector3(0.55, 0.72, 0.25).normalize();
   }
 
   _createLandmarkDebugGroup() {
@@ -188,9 +180,17 @@ export class HandRetargeter {
     this.landmarkGroup.name = 'MediaPipe3DLandmarks';
     this.landmarkGroup.visible = false;
 
-    const sphereGeo = new THREE.SphereGeometry(0.014, 12, 12);
-    const tipMat = new THREE.MeshStandardMaterial({ color: 0xff8c42, emissive: 0xff5a14, emissiveIntensity: 0.7 });
-    const jointMat = new THREE.MeshStandardMaterial({ color: 0x4ad9e8, emissive: 0x197a8f, emissiveIntensity: 0.6 });
+    const sphereGeo = new THREE.SphereGeometry(0.013, 12, 12);
+    const tipMat = new THREE.MeshStandardMaterial({
+      color: 0xff9c47,
+      emissive: 0xff6a1a,
+      emissiveIntensity: 0.75,
+    });
+    const jointMat = new THREE.MeshStandardMaterial({
+      color: 0xf4d892,
+      emissive: 0x997228,
+      emissiveIntensity: 0.55,
+    });
     const tipIndices = new Set([4, 8, 12, 16, 20]);
 
     this.lmSpheres = [];
@@ -203,7 +203,7 @@ export class HandRetargeter {
     const linePositions = new Float32Array(MP_CONNECTIONS.length * 2 * 3);
     const lineGeo = new THREE.BufferGeometry();
     lineGeo.setAttribute('position', new THREE.BufferAttribute(linePositions, 3));
-    const lineMat = new THREE.LineBasicMaterial({ color: 0x62e5f5, transparent: true, opacity: 0.85 });
+    const lineMat = new THREE.LineBasicMaterial({ color: 0xe6be6a, transparent: true, opacity: 0.85 });
     this.lmLines = new THREE.LineSegments(lineGeo, lineMat);
     this.landmarkGroup.add(this.lmLines);
   }
@@ -217,6 +217,7 @@ export class HandRetargeter {
   }
 
   resetRestPose() {
+    this.hasPrevPalm = false;
     this.modelRoot.position.copy(this.baseRootPosition);
     this.modelRoot.quaternion.copy(this.baseRootQuaternion);
     this.targetRootPos.copy(this.baseRootPosition);
@@ -229,35 +230,78 @@ export class HandRetargeter {
   }
 
   /**
-   * Apply a MediaPipe HandLandmarker result for one hand to the 3D rigged hand.
-   * @param {Array<{x,y,z}>} worldLandmarks - 21 metric 3D landmarks
-   * @param {Array<{x,y,z}>} normLandmarks  - 21 normalized image-space landmarks
-   * @param {string} handedness             - 'Left' or 'Right' from MediaPipe
+   * Apply a clean world-axis rotation delta on top of a bone's rest pose,
+   * with smooth SLERP interpolation (eliminates twist drift & morphing).
    */
-  applyMediaPipe(worldLandmarks, normLandmarks, handedness = 'Right') {
-    if (!worldLandmarks || worldLandmarks.length < 21) return;
+  _applyBoneWorldDelta(boneName, qDeltaWorld, alpha) {
+    const bone = this.bones.get(boneName);
+    const rest = this.restData.get(boneName);
+    if (!bone || !rest || !bone.parent) return;
 
-    // Decide whether to mirror X so a left hand video cleanly drives this right-hand model
+    bone.parent.getWorldQuaternion(_qParentWorld);
+    _qRestIfUnrotated.copy(_qParentWorld).multiply(rest.restLocalQuat);
+    _qTargetWorld.copy(qDeltaWorld).multiply(_qRestIfUnrotated);
+    _qParentInv.copy(_qParentWorld).invert();
+    _qLocalTarget.copy(_qParentInv).multiply(_qTargetWorld);
+
+    if (alpha >= 0.999) {
+      bone.quaternion.copy(_qLocalTarget);
+    } else {
+      bone.quaternion.slerp(_qLocalTarget, alpha);
+    }
+    bone.updateMatrixWorld(true);
+  }
+
+  _getPerspectiveOffsetQuat() {
+    _qPerspOffset.identity();
+    if (this.videoPerspective === 'side') {
+      // Video filmed from side profile: rotate hand 75° around Y so it faces viewer nicely
+      _qPerspOffset.setFromAxisAngle(_axis.set(0, 1, 0), THREE.MathUtils.degToRad(-65));
+    } else if (this.videoPerspective === 'overhead') {
+      // Video filmed top-down over a desk: tilt hand upright by 70° around X
+      _qPerspOffset.setFromAxisAngle(_axis.set(1, 0, 0), THREE.MathUtils.degToRad(-70));
+    } else if (this.videoPerspective === 'pov') {
+      // First-person POV looking at back of own hand
+      _qPerspOffset.setFromAxisAngle(_axis.set(1, 0, 0), THREE.MathUtils.degToRad(-45));
+    }
+    return _qPerspOffset;
+  }
+
+  /**
+   * Apply a MediaPipe HandLandmarker result using anatomical hinge-constrained retargeting.
+   */
+  applyDetection(result) {
+    if (!result || !result.worldLandmarks || result.worldLandmarks.length === 0) {
+      return null;
+    }
+    const worldLms = result.worldLandmarks[0];
+    const normLms = result.landmarks ? result.landmarks[0] : null;
+    const rawCat = result.handedness?.[0]?.[0]?.categoryName || 'Right';
+    const score = result.handedness?.[0]?.[0]?.score ?? 1;
+
     let mirrorX = false;
     if (this.mirrorMode === 'force') {
       mirrorX = true;
     } else if (this.mirrorMode === 'auto') {
-      // MediaPipe reports anatomical handedness assuming a mirrored selfie camera,
-      // OR in raw non-mirrored video a right hand facing camera often reads as "Left".
-      // Let's check actual thumb-to-pinky geometric handedness in 3D space!
-      // For our Right Hand model: when palm faces +Z and fingers point +Y, thumb (1) is +X relative to pinky (17).
-      // Actually, mirror strictly on explicit 'Left' when mirrorMode === 'auto' ONLY if geometry indicates opposite chirality!
-      mirrorX = this._isLeftHandGeometry(worldLandmarks);
+      mirrorX = rawCat === 'Left';
     }
 
+    this._applyLandmarks(worldLms, normLms, mirrorX);
+
+    return {
+      handedness: rawCat,
+      score,
+      mirrored: mirrorX,
+    };
+  }
+
+  _applyLandmarks(worldLandmarks, normLandmarks, mirrorX) {
+    if (!worldLandmarks || worldLandmarks.length < 21) return;
+
     const xSign = mirrorX ? -1 : 1;
+    const pts = worldLandmarks.map((lm) => new THREE.Vector3(lm.x * xSign, -lm.y, -lm.z));
 
-    // Convert MediaPipe worldLandmarks (X right, Y down, Z away) -> Three.js (X right, Y up, Z toward viewer)
-    const pts = worldLandmarks.map(
-      (lm) => new THREE.Vector3(lm.x * xSign, -lm.y, -lm.z)
-    );
-
-    // Update 3D landmark debug helper (scaled & offset beside/over the hand)
+    // Update 3D landmark debug visualizer
     if (this.landmarkGroup.visible) {
       const scale = 4.2;
       const offset = new THREE.Vector3(0.62, 0.55, 0);
@@ -275,36 +319,69 @@ export class HandRetargeter {
       attr.needsUpdate = true;
     }
 
-    const alpha = 1.0 - THREE.MathUtils.clamp(this.smoothing, 0.02, 0.94);
+    const alpha = 1.0 - THREE.MathUtils.clamp(this.smoothing, 0.04, 0.92);
 
-    // 1) Compute Observed Palm Orthonormal Basis from Wrist (0), Index MCP (5), Middle MCP (9), Pinky MCP (17)
-    const oUp = _vA.copy(pts[9]).sub(pts[0]).normalize();
-    const oAcross = _vB.copy(pts[5]).sub(pts[17]).normalize(); // pinky -> index (+X for right hand)
-    const oNormal = _vC.crossVectors(oAcross, oUp).normalize(); // palm normal (+Z when facing viewer)
+    // 1) Robust Palm Orthonormal Basis using wrist (0), index MCP (5), middle MCP (9), pinky MCP (17)
+    // Using the triangle (0 -> 5) and (0 -> 17) is far more stable from side perspectives than (5 - 17) alone.
+    const vWristToMid = _vA.copy(pts[9]).sub(pts[0]);
+    const vWristToIdx = _vB.copy(pts[5]).sub(pts[0]);
+    const vWristToPnk = _vC.copy(pts[17]).sub(pts[0]);
+
+    const oUp = vWristToMid.clone().normalize();
+    // Normal out of palm = (wrist->index) x (wrist->pinky) for a right hand?
+    // Check: index is (+X, +Y), pinky is (-X, +Y) -> (+X,+Y,0) x (-X,+Y,0) = (0, 0, +2XY) = +Z (OUT OF PALM)!
+    // Wait: let's double check! (1, 1, 0) x (-1, 1, 0) = (0, 0, 1*1 - 1*(-1)) = (0, 0, +2) = +Z!! EXACT!!
+    const oNormal = _vD.crossVectors(vWristToIdx, vWristToPnk);
+    if (oNormal.lengthSq() < 1e-8) return;
+    oNormal.normalize();
     const oSide = new THREE.Vector3().crossVectors(oUp, oNormal).normalize();
+    // Re-orthogonalize oNormal so basis is strictly orthonormal
+    oNormal.crossVectors(oSide, oUp).normalize();
 
-    if (oUp.lengthSq() > 0.5 && oNormal.lengthSq() > 0.5 && oSide.lengthSq() > 0.5) {
-      _mObs.makeBasis(oSide, oUp, oNormal);
-      // Q_palmDelta maps restPalmBasis -> obsPalmBasis
-      _mDelta.multiplyMatrices(_mObs, this.restPalmBasisInv);
-      _qPalmDelta.setFromRotationMatrix(_mDelta);
+    _mObs.makeBasis(oSide, oUp, oNormal);
+    _mObsInv.copy(_mObs).transpose();
 
+    // Compute world palm delta quaternion
+    _mDelta.multiplyMatrices(_mObs, this.restPalmBasisInv);
+    _qPalmDelta.setFromRotationMatrix(_mDelta);
+
+    // Apply optional input-video perspective offset
+    const qOffset = this._getPerspectiveOffsetQuat();
+    _qPalmDelta.premultiply(qOffset);
+
+    // Guard against sudden 180° depth-flip glitches when hand is filmed edge-on from the side
+    if (this.hasPrevPalm) {
+      if (this.prevPalmQuat.dot(_qPalmDelta) < 0) {
+        _qPalmDelta.set(-_qPalmDelta.x, -_qPalmDelta.y, -_qPalmDelta.z, -_qPalmDelta.w);
+      }
+      const angDiff = this.prevPalmQuat.angleTo(_qPalmDelta);
+      // If a single frame jumps > 75° (classic depth-ambiguity flip), heavily damp that spike
+      const rotAlpha = angDiff > 1.3 ? alpha * 0.22 : alpha;
       if (this.trackRotation) {
         this.targetRootQuat.copy(_qPalmDelta).multiply(this.baseRootQuaternion);
       } else {
         this.targetRootQuat.copy(this.baseRootQuaternion);
       }
-      this.modelRoot.quaternion.slerp(this.targetRootQuat, alpha);
+      this.modelRoot.quaternion.slerp(this.targetRootQuat, rotAlpha);
+    } else {
+      this.hasPrevPalm = true;
+      if (this.trackRotation) {
+        this.targetRootQuat.copy(_qPalmDelta).multiply(this.baseRootQuaternion);
+      } else {
+        this.targetRootQuat.copy(this.baseRootQuaternion);
+      }
+      this.modelRoot.quaternion.copy(this.targetRootQuat);
     }
+    this.prevPalmQuat.copy(_qPalmDelta);
 
-    // 2) Optional smooth wrist translation from normalized image position + hand apparent size
+    // 2) Optional smooth wrist translation
     if (this.trackPosition && normLandmarks && normLandmarks.length >= 10) {
       const wrist2d = normLandmarks[0];
       const mid2d = normLandmarks[9];
       const apparentSize = Math.hypot(mid2d.x - wrist2d.x, mid2d.y - wrist2d.y);
-      const tx = (wrist2d.x - 0.5) * (mirrorX ? -1.4 : 1.4);
-      const ty = (0.65 - wrist2d.y) * 1.25;
-      const tz = THREE.MathUtils.clamp((apparentSize - 0.26) * 2.2, -0.55, 0.55);
+      const tx = (wrist2d.x - 0.5) * (mirrorX ? -1.25 : 1.25);
+      const ty = (0.65 - wrist2d.y) * 1.1;
+      const tz = THREE.MathUtils.clamp((apparentSize - 0.26) * 1.8, -0.45, 0.45);
       this.targetRootPos.set(
         this.baseRootPosition.x + tx,
         this.baseRootPosition.y + ty,
@@ -314,232 +391,205 @@ export class HandRetargeter {
       this.targetRootPos.copy(this.baseRootPosition);
     }
     this.modelRoot.position.lerp(this.targetRootPos, alpha);
-
-    // Update world matrices after root transform so finger parent spaces are exact!
     this.modelRoot.updateMatrixWorld(true);
 
-    // 3) Solve each finger chain hierarchically parent -> child
-    // Note: if wrist rotation tracking is disabled, rotate target vectors into the model's locked palm frame
-    // so fingers still curl accurately even while the hand stays upright!
-    let frameInv = null;
-    if (!this.trackRotation) {
-      frameInv = _qPalmDelta.clone().invert();
-    }
+    // 3) Transform all 21 landmarks into Observed Palm Local Frame:
+    //    +X = radial (thumb), +Y = distal (fingers up), +Z = palmar (curl direction)
+    const wristPt = pts[0];
+    const localPts = pts.map((p) => p.clone().sub(wristPt).applyMatrix4(_mObsInv));
 
-    for (const chain of FINGER_CHAINS) {
-      for (const seg of chain.bones) {
-        const bone = this.bones.get(seg.bone);
-        const rest = this.restData.get(seg.bone);
-        if (!bone || !rest || !bone.parent) continue;
+    // Current world-space flexion & splay axes derived from the live modelRoot orientation
+    const rootQ = this.modelRoot.quaternion;
+    _flexAxis.copy(this.restPalmSide).applyQuaternion(rootQ).normalize();
+    _splayAxis.copy(this.restPalmNormal).applyQuaternion(rootQ).normalize();
 
-        _vTarget.copy(pts[seg.lmB]).sub(pts[seg.lmA]);
-        if (_vTarget.lengthSq() < 1e-8) continue;
-        _vTarget.normalize();
-        if (frameInv) _vTarget.applyQuaternion(frameInv);
+    const gain = this.curlGain;
 
-        // Current parent world quaternion (includes already-solved parent phalanges!)
-        bone.parent.getWorldQuaternion(_qParentWorld);
+    // 4) Solve the 4 fingers with strict anatomical 2-DOF MCP + 1-DOF Hinge PIP & DIP!
+    //    Zero sideways bending on PIP/DIP, zero axial twist -> ZERO MORPHING!
+    const fingerSpecs = [
+      { key: 'index', prefix: 'Index', lms: [5, 6, 7, 8] },
+      { key: 'middle', prefix: 'Middle', lms: [9, 10, 11, 12] },
+      { key: 'ring', prefix: 'Ring', lms: [13, 14, 15, 16] },
+      { key: 'pinky', prefix: 'Pinky', lms: [17, 18, 19, 20] },
+    ];
 
-        // What world orientation & direction would this bone have if left at its rest local rotation?
-        _qRestIfUnrotated.copy(_qParentWorld).multiply(rest.restLocalQuat);
-        _vCurr.copy(rest.restLocalAxis).applyQuaternion(_qRestIfUnrotated).normalize();
+    for (const f of fingerSpecs) {
+      const [iMcp, iPip, iDip, iTip] = f.lms;
+      _vProx.copy(localPts[iPip]).sub(localPts[iMcp]);
+      _vMid.copy(localPts[iDip]).sub(localPts[iPip]);
+      _vDist.copy(localPts[iTip]).sub(localPts[iDip]);
 
-        // Shortest-arc swing rotation in world space from _vCurr -> _vTarget
-        _qDeltaWorld.setFromUnitVectors(_vCurr, _vTarget);
+      // MCP: Flexion (curl toward +Z) + clamped Splay (spread along X)
+      const rawMcpFlex = Math.atan2(_vProx.z, Math.max(1e-4, _vProx.y)) * gain;
+      const mcpFlex = THREE.MathUtils.clamp(rawMcpFlex, -0.26, 1.58);
 
-        // Apply curl gain + anatomical max angle clamp
-        const wClamped = THREE.MathUtils.clamp(_qDeltaWorld.w, -1, 1);
-        let angle = 2 * Math.acos(wClamped);
-        if (angle > 1e-4) {
-          const s = Math.sqrt(Math.max(1e-8, 1 - wClamped * wClamped));
-          _axis.set(_qDeltaWorld.x / s, _qDeltaWorld.y / s, _qDeltaWorld.z / s).normalize();
-          const scaledAngle = THREE.MathUtils.clamp(
-            angle * seg.weight * this.curlGain,
-            0,
-            seg.maxAngle
-          );
-          _qDeltaWorld.setFromAxisAngle(_axis, scaledAngle);
-        } else {
-          _qDeltaWorld.copy(_qIdentity);
-        }
+      const rawSplay = Math.atan2(_vProx.x, Math.hypot(_vProx.y, _vProx.z)) - REST_FINGER_SPLAY[f.key];
+      // Reduce splay smoothly as fingers curl into a fist (anatomically fingers converge when clenched!)
+      const curlAtten = 1.0 - THREE.MathUtils.clamp(mcpFlex / 1.5, 0, 0.85);
+      const mcpSplay = THREE.MathUtils.clamp(rawSplay * 0.7 * curlAtten, -0.34, 0.34);
 
-        // Convert world target orientation into bone's local quaternion
-        _qTargetWorld.copy(_qDeltaWorld).multiply(_qRestIfUnrotated);
-        _qParentInv.copy(_qParentWorld).invert();
-        _qLocalTarget.copy(_qParentInv).multiply(_qTargetWorld);
+      _qFlex.setFromAxisAngle(_flexAxis, mcpFlex);
+      _qSplay.setFromAxisAngle(_splayAxis, -mcpSplay);
+      _qDeltaWorld.copy(_qFlex).multiply(_qSplay);
+      this._applyBoneWorldDelta(`${f.prefix}_MCP`, _qDeltaWorld, alpha);
 
-        bone.quaternion.slerp(_qLocalTarget, alpha);
-        bone.updateMatrixWorld(true);
+      // PIP: Pure 1-DOF hinge!
+      const pipFlex = THREE.MathUtils.clamp(
+        hingeFlexAngle(_vProx, _vMid, -0.05, 1.85) * gain,
+        -0.05,
+        1.88
+      );
+      // DIP: Pure 1-DOF hinge!
+      const dipFlex = THREE.MathUtils.clamp(
+        hingeFlexAngle(_vMid, _vDist, -0.05, 1.48) * gain,
+        -0.05,
+        1.52
+      );
+
+      if (this.bones.has(`${f.prefix}_DIP`)) {
+        _qDeltaWorld.setFromAxisAngle(_flexAxis, pipFlex);
+        this._applyBoneWorldDelta(`${f.prefix}_PIP`, _qDeltaWorld, alpha);
+
+        _qDeltaWorld.setFromAxisAngle(_flexAxis, dipFlex);
+        this._applyBoneWorldDelta(`${f.prefix}_DIP`, _qDeltaWorld, alpha);
+      } else {
+        // 2-phalanx fallback (e.g. Mystical Hand's Pinky)
+        const combined = THREE.MathUtils.clamp(pipFlex + dipFlex * 0.55, -0.05, 1.95);
+        _qDeltaWorld.setFromAxisAngle(_flexAxis, combined);
+        this._applyBoneWorldDelta(`${f.prefix}_PIP`, _qDeltaWorld, alpha);
       }
     }
-  }
 
-  /**
-   * Determine if the 3D landmark configuration has left-hand chirality relative to a right hand
-   * by checking whether the thumb sticks out on the same side as a right hand or mirrored.
-   * For a right hand in Three.js space (X right, Y up, Z toward camera):
-   * - Palm normal = (Index_MCP - Pinky_MCP) x (Middle_MCP - Wrist) points OUT of the palm.
-   * - Wait: when fingers curl toward the palm, the curl direction is ALWAYS along +PalmNormal for a right hand
-   *   and -PalmNormal for a left hand! Even simpler: MediaPipe's handedness works great when combined with
-   *   checking thumb CMC (1) relative to wrist-index-pinky plane.
-   */
-  _isLeftHandGeometry(worldLandmarks) {
-    // MediaPipe's worldLandmarks are in camera space; thumb is on Index side (+X if palm faces camera for Right hand).
-    // Checking chirality via palm-curled-normal isn't reliable on flat hands, so we use MediaPipe's
-    // handedness string via applyMediaPipeWithHandedness when available. Here we return false as fallback.
-    return false;
-  }
+    // 5) Solve Thumb (CMC opposition swing + anatomical MCP & IP hinge curl)
+    const vThMeta = localPts[2].clone().sub(localPts[1]);
+    const vThProx = localPts[3].clone().sub(localPts[2]);
+    const vThDist = localPts[4].clone().sub(localPts[3]);
 
-  /**
-   * Overload using MediaPipe's reported handedness classification.
-   */
-  applyDetection(result) {
-    if (!result || !result.worldLandmarks || result.worldLandmarks.length === 0) {
-      return null;
+    // Thumb CMC: damped shortest-arc opposition relative to rest thumb metacarpal in palm space
+    if (vThMeta.lengthSq() > 1e-6) {
+      vThMeta.normalize();
+      _qDeltaWorld.setFromUnitVectors(this.restThumbDirInPalm, vThMeta);
+      const wC = THREE.MathUtils.clamp(_qDeltaWorld.w, -1, 1);
+      const ang = 2 * Math.acos(wC);
+      if (ang > 1e-4) {
+        const s = Math.sqrt(Math.max(1e-8, 1 - wC * wC));
+        _axis.set(_qDeltaWorld.x / s, _qDeltaWorld.y / s, _qDeltaWorld.z / s).normalize();
+        // Transform palm-local rotation axis into world space
+        _axis.applyMatrix4(this.restPalmBasis).applyQuaternion(rootQ).normalize();
+        const clamped = THREE.MathUtils.clamp(ang * 0.72 * gain, 0, 0.92);
+        _qDeltaWorld.setFromAxisAngle(_axis, clamped);
+      } else {
+        _qDeltaWorld.identity();
+      }
+      this._applyBoneWorldDelta('Thumb_CMC', _qDeltaWorld, alpha);
     }
-    const worldLms = result.worldLandmarks[0];
-    const normLms = result.landmarks ? result.landmarks[0] : null;
-    const rawCat = result.handedness?.[0]?.[0]?.categoryName || 'Right';
-    const score = result.handedness?.[0]?.[0]?.score ?? 1;
 
-    // Override _isLeftHandGeometry using MediaPipe's classifier:
-    // Note: MediaPipe classifies handedness assuming a mirrored selfie image by default,
-    // so in a normal non-mirrored video, "Right" from MediaPipe often means the subject's Left hand
-    // and vice-versa. Let's check geometry directly for thumb side when palm faces camera vs back!
-    // Actually, for a non-mirrored camera looking at a RIGHT hand's PALM:
-    // - Thumb is on the LEFT side of the image (smaller X), Pinky is on the RIGHT (larger X).
-    // Wait: look at someone holding up their RIGHT hand with palm facing you: their thumb is on YOUR LEFT (-X)!
-    // Look at our 3D model in front_minusY (palm facing camera): thumb is on +X (viewer's RIGHT)!
-    // WAIT A SECOND! Let's verify that carefully!!
-    // Hold up your RIGHT hand facing a mirror / looking at your OWN palm: thumb is on YOUR RIGHT (+X)!
-    // Hold up your RIGHT hand facing SOMEONE ELSE (a camera across from you):
-    //   From the camera's viewpoint looking at your palm, your thumb is on the camera's LEFT (-X)!!
-    //   AND your index->pinky goes left-to-right (+X), so (Index - Pinky) points -X!
-    //   Then (Index - Pinky) x (Middle - Wrist) = (-X) x (+Y) = -Z (pointing AWAY from the camera, i.e., out the BACK of the hand)!
-    // WHOA!! WHAT A CATCH!!
-    // Let's verify the cross product right now with math!
-    // For a RIGHT HAND in Three.js (right-handed coords):
-    //   - Look at your own RIGHT hand palm (thumb on +X, pinky on -X, fingers +Y, palm facing YOU = +Z):
-    //     Index - Pinky = (+X). Middle - Wrist = (+Y).
-    //     (+X) x (+Y) = +Z (OUT OF PALM)!
-    //   - Now rotate that SAME RIGHT HAND 180° around Y so its PALM faces AWAY (-Z) and you see the BACK of your right hand:
-    //     Thumb is now on -X, Pinky is on +X, fingers +Y.
-    //     Index - Pinky = (-X). Middle - Wrist = (+Y).
-    //     (-X) x (+Y) = -Z (STILL OUT OF PALM!! Because a rigid 3D rotation preserves right-handed cross products!!)
-    //   - Now test a LEFT HAND in Three.js:
-    //     Look at your own LEFT hand palm (thumb on -X, pinky on +X, fingers +Y, palm facing YOU = +Z):
-    //     Index - Pinky = (-X). Middle - Wrist = (+Y).
-    //     (-X) x (+Y) = -Z (INTO THE PALM — OPPOSITE OF PALM NORMAL!!)
-    //
-    // OH!! YES!! Rigid 3D rotation ALWAYS preserves handedness (det = +1), while Left vs Right is a reflection (det = -1)!!
-    // That means:
-    //   - ANY REAL RIGHT HAND (regardless of whether palm faces camera or back faces camera!) works DIRECTLY with xSign = +1!
-    //   - ANY REAL LEFT HAND needs xSign = -1 (reflection!) to become a Right Hand for our Right-Hand 3D mesh!
-    //   - And what does MediaPipe report for a non-mirrored video?
-    //     MediaPipe's docs explicitly state: HandLandmarker assumes mirrored input, so for a non-mirrored video:
-    //     a person's REAL RIGHT HAND is labeled "Left", and a REAL LEFT HAND is labeled "Right"!
-    //     Wait — in webcam selfie mode (CSS mirrored, raw video unmirrored), MediaPipe's label matches the person's real hand when image is flipped, or is inverted on raw video!
-    // Let's expose this cleanly in the UI dropdown ("Auto", "Direct (Right Hand)", "Mirror X (Left Hand)") AND check!
+    // Thumb flexion axis (folds thumb cleanly across the palm toward pinky/index pads)
+    _thumbAxis.set(0.32, -0.84, 0.44).normalize().applyQuaternion(rootQ).normalize();
 
-    const prevFn = this._isLeftHandGeometry;
-    this._isLeftHandGeometry = () => {
-      // On raw non-mirrored video, MediaPipe's 'Right' label corresponds to a subject's Left hand in camera frame.
-      // Let's check: if a user holds their right hand in front of a phone camera (back camera, non-mirrored),
-      // MediaPipe returns categoryName === 'Left'. If they use front selfie camera (often mirrored by iOS/Android),
-      // MediaPipe returns 'Right'. We can detect which one it is by default or mirror on 'Left' in mirrorMode='auto'.
-      return rawCat === 'Left';
-    };
+    const thMcpFlex = THREE.MathUtils.clamp(
+      this._thumbBendAngle(vThMeta, vThProx) * gain,
+      -0.18,
+      1.15
+    );
+    const thIpFlex = THREE.MathUtils.clamp(
+      this._thumbBendAngle(vThProx, vThDist) * gain,
+      -0.2,
+      1.42
+    );
 
-    this.applyMediaPipe(worldLms, normLms, rawCat);
-    this._isLeftHandGeometry = prevFn;
+    _qDeltaWorld.setFromAxisAngle(_thumbAxis, thMcpFlex);
+    this._applyBoneWorldDelta('Thumb_MCP', _qDeltaWorld, alpha);
 
-    return {
-      handedness: rawCat,
-      score,
-      mirrored: this.mirrorMode === 'force' || (this.mirrorMode === 'auto' && rawCat === 'Left'),
-    };
+    _qDeltaWorld.setFromAxisAngle(_thumbAxis, thIpFlex);
+    this._applyBoneWorldDelta('Thumb_IP', _qDeltaWorld, alpha);
+
+    if (this.bones.has('Thumb_Tip')) {
+      _qDeltaWorld.setFromAxisAngle(_thumbAxis, thIpFlex * 0.35);
+      this._applyBoneWorldDelta('Thumb_Tip', _qDeltaWorld, alpha);
+    }
+  }
+
+  _thumbBendAngle(segA, segB) {
+    const la = segA.length();
+    const lb = segB.length();
+    if (la < 1e-5 || lb < 1e-5) return 0;
+    const dot = THREE.MathUtils.clamp(segA.dot(segB) / (la * lb), -1, 1);
+    const ang = Math.acos(dot);
+    // Thumb bends inward (toward -X / +Z across palm); check if distal bends inward vs hyperextending outward
+    const inward = segB.x / lb < segA.x / la + 0.15;
+    return inward ? ang : -ang * 0.35;
   }
 
   /**
    * Apply manual curl angles (in degrees) per finger for rig inspection / testing.
-   * @param {{thumb:number, index:number, middle:number, ring:number, pinky:number}} curls
    */
   applyManualCurls(curls) {
     this.modelRoot.position.copy(this.baseRootPosition);
     this.modelRoot.quaternion.copy(this.baseRootQuaternion);
     this.modelRoot.updateMatrixWorld(true);
 
-    // Reset all bones to rest first
     for (const [name, bone] of this.bones) {
       const rest = this.restData.get(name);
       if (rest) bone.quaternion.copy(rest.restLocalQuat);
     }
     this.modelRoot.updateMatrixWorld(true);
 
-    const applyWorldAxisCurl = (boneName, axisWorld, deg) => {
-      const bone = this.bones.get(boneName);
-      const rest = this.restData.get(boneName);
-      if (!bone || !rest || !bone.parent) return;
+    const rootQ = this.modelRoot.quaternion;
+    _flexAxis.copy(this.restPalmSide).applyQuaternion(rootQ).normalize();
+    _thumbAxis.set(0.32, -0.84, 0.44).normalize().applyQuaternion(rootQ).normalize();
 
-      bone.parent.getWorldQuaternion(_qParentWorld);
-      _qRestIfUnrotated.copy(_qParentWorld).multiply(rest.restLocalQuat);
-
-      _qDeltaWorld.setFromAxisAngle(axisWorld, THREE.MathUtils.degToRad(deg));
-      _qTargetWorld.copy(_qDeltaWorld).multiply(_qRestIfUnrotated);
-      _qParentInv.copy(_qParentWorld).invert();
-      bone.quaternion.copy(_qParentInv).multiply(_qTargetWorld);
-      bone.updateMatrixWorld(true);
+    const applyAngle = (bname, ax, deg) => {
+      if (!this.bones.has(bname)) return;
+      _qDeltaWorld.setFromAxisAngle(ax, THREE.MathUtils.degToRad(deg));
+      this._applyBoneWorldDelta(bname, _qDeltaWorld, 1.0);
     };
 
-    // For our Right Hand in glTF Y-up (palm faces +Z, fingers +Y, thumb +X):
-    // Curling fingers toward palm (+Z) is a positive rotation around +X!
-    const xAxis = new THREE.Vector3(1, 0, 0);
-    const thumbAxis = new THREE.Vector3(0.35, -0.85, 0.35).normalize();
-
     const t = curls.thumb || 0;
-    applyWorldAxisCurl('Thumb_CMC', thumbAxis, t * 0.45);
-    applyWorldAxisCurl('Thumb_MCP', thumbAxis, t * 0.65);
-    applyWorldAxisCurl('Thumb_IP', thumbAxis, t * 0.75);
-    applyWorldAxisCurl('Thumb_Tip', thumbAxis, t * 0.4);
+    applyAngle('Thumb_CMC', _thumbAxis, t * 0.42);
+    applyAngle('Thumb_MCP', _thumbAxis, t * 0.65);
+    applyAngle('Thumb_IP', _thumbAxis, t * 0.78);
+    applyAngle('Thumb_Tip', _thumbAxis, t * 0.3);
 
-    const fingerMap = [
-      ['index', ['Index_MCP', 'Index_PIP', 'Index_DIP'], [0.65, 0.9, 0.65]],
-      ['middle', ['Middle_MCP', 'Middle_PIP', 'Middle_DIP'], [0.65, 0.9, 0.65]],
-      ['ring', ['Ring_MCP', 'Ring_PIP', 'Ring_DIP'], [0.65, 0.9, 0.65]],
-      ['pinky', ['Pinky_MCP', 'Pinky_PIP'], [0.75, 1.05]],
+    const fingers = [
+      ['index', 'Index'],
+      ['middle', 'Middle'],
+      ['ring', 'Ring'],
+      ['pinky', 'Pinky'],
     ];
-
-    for (const [key, boneNames, weights] of fingerMap) {
+    for (const [key, prefix] of fingers) {
       const deg = curls[key] || 0;
-      boneNames.forEach((bname, i) => {
-        applyWorldAxisCurl(bname, xAxis, deg * weights[i]);
-      });
+      applyAngle(`${prefix}_MCP`, _flexAxis, deg * 0.72);
+      if (this.bones.has(`${prefix}_DIP`)) {
+        applyAngle(`${prefix}_PIP`, _flexAxis, deg * 0.92);
+        applyAngle(`${prefix}_DIP`, _flexAxis, deg * 0.64);
+      } else {
+        applyAngle(`${prefix}_PIP`, _flexAxis, deg * 1.05);
+      }
     }
   }
 
   /**
-   * Procedural "Mystical Spell" showcase animation so users can immediately see
-   * the rigged hand animating cleanly before uploading a video.
+   * Procedural "Spell Demo" showcase animation.
    */
   applyDemoAnimation(elapsedSec) {
     const t = elapsedSec;
-    // Gentle mystical hover & wrist sway
     this.modelRoot.position.set(
-      this.baseRootPosition.x + Math.sin(t * 1.1) * 0.04,
-      this.baseRootPosition.y + Math.sin(t * 1.8) * 0.035,
+      this.baseRootPosition.x + Math.sin(t * 1.1) * 0.035,
+      this.baseRootPosition.y + Math.sin(t * 1.8) * 0.03,
       this.baseRootPosition.z
     );
     const swayEuler = new THREE.Euler(
       Math.sin(t * 0.9) * 0.14,
-      Math.sin(t * 0.65) * 0.28,
-      Math.cos(t * 0.8) * 0.1,
+      Math.sin(t * 0.65) * 0.32,
+      Math.cos(t * 0.8) * 0.09,
       'YXZ'
     );
     this.modelRoot.quaternion.setFromEuler(swayEuler).multiply(this.baseRootQuaternion);
     this.modelRoot.updateMatrixWorld(true);
 
-    // Wave of mystical finger articulation
-    const wave = (phase) => 12 + (Math.sin(t * 2.4 - phase) * 0.5 + 0.5) * 68;
+    const wave = (phase) => 12 + (Math.sin(t * 2.4 - phase) * 0.5 + 0.5) * 72;
     const curls = {
       thumb: 10 + (Math.sin(t * 1.9 + 0.4) * 0.5 + 0.5) * 44,
       index: wave(0.0),
@@ -548,51 +598,44 @@ export class HandRetargeter {
       pinky: wave(1.65),
     };
 
-    // Apply curls on top of the swayed root
     for (const [name, bone] of this.bones) {
       const rest = this.restData.get(name);
       if (rest) bone.quaternion.copy(rest.restLocalQuat);
     }
     this.modelRoot.updateMatrixWorld(true);
 
-    const xAxis = new THREE.Vector3(1, 0, 0).applyQuaternion(this.modelRoot.quaternion).normalize();
-    const thumbAxis = new THREE.Vector3(0.35, -0.85, 0.35)
-      .normalize()
-      .applyQuaternion(this.modelRoot.quaternion)
-      .normalize();
+    const rootQ = this.modelRoot.quaternion;
+    _flexAxis.copy(this.restPalmSide).applyQuaternion(rootQ).normalize();
+    _thumbAxis.set(0.32, -0.84, 0.44).normalize().applyQuaternion(rootQ).normalize();
 
-    const applyCurl = (boneName, axisWorld, deg) => {
-      const bone = this.bones.get(boneName);
-      const rest = this.restData.get(boneName);
-      if (!bone || !rest || !bone.parent) return;
-      bone.parent.getWorldQuaternion(_qParentWorld);
-      _qRestIfUnrotated.copy(_qParentWorld).multiply(rest.restLocalQuat);
-      _qDeltaWorld.setFromAxisAngle(axisWorld, THREE.MathUtils.degToRad(deg));
-      _qTargetWorld.copy(_qDeltaWorld).multiply(_qRestIfUnrotated);
-      _qParentInv.copy(_qParentWorld).invert();
-      bone.quaternion.copy(_qParentInv).multiply(_qTargetWorld);
-      bone.updateMatrixWorld(true);
+    const applyAngle = (bname, ax, deg) => {
+      if (!this.bones.has(bname)) return;
+      _qDeltaWorld.setFromAxisAngle(ax, THREE.MathUtils.degToRad(deg));
+      this._applyBoneWorldDelta(bname, _qDeltaWorld, 1.0);
     };
 
-    applyCurl('Thumb_CMC', thumbAxis, curls.thumb * 0.45);
-    applyCurl('Thumb_MCP', thumbAxis, curls.thumb * 0.65);
-    applyCurl('Thumb_IP', thumbAxis, curls.thumb * 0.75);
-    applyCurl('Thumb_Tip', thumbAxis, curls.thumb * 0.35);
+    applyAngle('Thumb_CMC', _thumbAxis, curls.thumb * 0.42);
+    applyAngle('Thumb_MCP', _thumbAxis, curls.thumb * 0.65);
+    applyAngle('Thumb_IP', _thumbAxis, curls.thumb * 0.78);
+    applyAngle('Thumb_Tip', _thumbAxis, curls.thumb * 0.3);
 
-    const fingers = [
-      ['Index', curls.index, ['Index_MCP', 'Index_PIP', 'Index_DIP'], [0.65, 0.9, 0.6]],
-      ['Middle', curls.middle, ['Middle_MCP', 'Middle_PIP', 'Middle_DIP'], [0.65, 0.9, 0.6]],
-      ['Ring', curls.ring, ['Ring_MCP', 'Ring_PIP', 'Ring_DIP'], [0.65, 0.9, 0.6]],
-      ['Pinky', curls.pinky, ['Pinky_MCP', 'Pinky_PIP'], [0.75, 1.0]],
-    ];
-    for (const [, deg, bnames, weights] of fingers) {
-      bnames.forEach((b, i) => applyCurl(b, xAxis, deg * weights[i]));
+    for (const [key, prefix] of [
+      ['index', 'Index'],
+      ['middle', 'Middle'],
+      ['ring', 'Ring'],
+      ['pinky', 'Pinky'],
+    ]) {
+      const deg = curls[key];
+      applyAngle(`${prefix}_MCP`, _flexAxis, deg * 0.72);
+      if (this.bones.has(`${prefix}_DIP`)) {
+        applyAngle(`${prefix}_PIP`, _flexAxis, deg * 0.92);
+        applyAngle(`${prefix}_DIP`, _flexAxis, deg * 0.64);
+      } else {
+        applyAngle(`${prefix}_PIP`, _flexAxis, deg * 1.05);
+      }
     }
   }
 
-  /**
-   * Snapshot current root + bone local quaternions for animation export.
-   */
   captureKeyframe(timeSec) {
     const bones = {};
     for (const [name, bone] of this.bones) {
@@ -605,6 +648,7 @@ export class HandRetargeter {
     }
     return {
       t: +timeSec.toFixed(4),
+      model: this.modelKind,
       rootPos: [
         +this.modelRoot.position.x.toFixed(5),
         +this.modelRoot.position.y.toFixed(5),

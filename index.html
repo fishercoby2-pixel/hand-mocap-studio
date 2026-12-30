@@ -70,6 +70,28 @@
           </div>
         </header>
 
+        <!-- Multi-Perspective Camera Bar -->
+        <nav id="perspective-bar" class="glass" aria-label="Camera perspectives">
+          <button class="persp-btn active" data-view="hero" type="button">3/4</button>
+          <button class="persp-btn" data-view="palm" type="button">Palm</button>
+          <button class="persp-btn" data-view="back" type="button">Back</button>
+          <button class="persp-btn" data-view="thumb" type="button">Thumb</button>
+          <button class="persp-btn" data-view="pinky" type="button">Pinky</button>
+          <button class="persp-btn" data-view="top" type="button">Top</button>
+          <button class="persp-btn" data-view="pov" type="button">POV</button>
+          <button class="persp-btn quad-btn" data-view="quad" type="button">⊞ Quad 4×</button>
+        </nav>
+
+        <!-- Quad View Overlay Grid & Labels (shown only in Quad 4x mode) -->
+        <div id="quad-overlay" class="hidden" aria-hidden="true">
+          <span class="quad-tag q-tl">PALM (FRONT)</span>
+          <span class="quad-tag q-tr">SIDE (THUMB)</span>
+          <span class="quad-tag q-bl">BACK (DORSUM)</span>
+          <span class="quad-tag q-br">3/4 HERO</span>
+          <div class="quad-line-h"></div>
+          <div class="quad-line-v"></div>
+        </div>
+
         <!-- Picture-in-Picture Video + 2D Landmark Overlay -->
         <section id="pip-card" class="glass hidden">
           <div class="pip-header">
@@ -175,9 +197,23 @@
 
       <!-- Right Sidebar Controls -->
       <aside id="sidebar" class="glass">
+        <!-- Hand Model Switcher -->
+        <section class="panel-section">
+          <div class="section-title">1. Hand Model</div>
+          <div class="btn-row" style="margin-bottom: 2px;">
+            <button id="btn-model-clean" class="fantasy-rect-btn active" type="button">
+              <span class="rect-btn-inner">✦ Clean Hand</span>
+            </button>
+            <button id="btn-model-mystical" class="fantasy-rect-btn" type="button">
+              <span class="rect-btn-inner">🔥 Mystical</span>
+            </button>
+          </div>
+          <p class="hint-text">Clean Hand uses rigid zero-morph joints; both use anatomical hinge retargeting.</p>
+        </section>
+
         <!-- Source Input -->
         <section class="panel-section">
-          <div class="section-title">1. Motion Capture Input</div>
+          <div class="section-title">2. Motion Capture Input</div>
           <input type="file" id="video-file-input" class="sr-only-input" accept="video/*,.mov,.mp4,.m4v" />
 
           <label id="upload-zone" class="fantasy-rect-btn hero-upload" for="video-file-input" tabindex="0">
@@ -206,7 +242,17 @@
 
         <!-- Mocap Retargeting Tuning -->
         <section class="panel-section">
-          <div class="section-title">2. Mocap Retargeting</div>
+          <div class="section-title">3. Mocap Retargeting</div>
+
+          <div class="control-row">
+            <label for="select-video-persp">Input Video Perspective</label>
+          </div>
+          <select id="select-video-persp" class="full-select">
+            <option value="front" selected>Standard (Front / Back Camera)</option>
+            <option value="side">Side Profile</option>
+            <option value="overhead">Overhead / Tabletop</option>
+            <option value="pov">First-Person POV</option>
+          </select>
 
           <div class="control-row">
             <label for="slider-smoothing">Smoothing</label>
@@ -252,7 +298,7 @@
         <!-- Manual Finger Test Sliders (collapsible) -->
         <section class="panel-section">
           <details id="manual-test-details">
-            <summary class="section-title clickable">3. Manual Rig Test Sliders</summary>
+            <summary class="section-title clickable">4. Manual Rig Test Sliders</summary>
             <div class="manual-sliders">
               <div class="control-row"><label>Thumb Curl</label><span id="val-m-thumb" class="val">0°</span></div>
               <input type="range" class="manual-finger" data-finger="thumb" min="-20" max="80" value="0" />
@@ -275,7 +321,7 @@
         <!-- Rig Inspection Summary -->
         <section class="panel-section">
           <details open>
-            <summary class="section-title clickable">4. Model &amp; Rig Inspection</summary>
+            <summary class="section-title clickable">5. Model &amp; Rig Inspection</summary>
             <div id="rig-summary" class="rig-summary">
               <div class="stat-grid">
                 <div class="stat"><span class="k">Hand</span><span class="v">Right</span></div>
@@ -290,7 +336,7 @@
 
         <!-- Recording / Export -->
         <section class="panel-section">
-          <div class="section-title">5. Capture Export</div>
+          <div class="section-title">6. Capture Export</div>
           <div class="btn-row">
             <button id="btn-record" class="fantasy-rect-btn" type="button">
               <span class="rect-btn-inner">⏺ Record</span>
